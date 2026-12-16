@@ -37,7 +37,7 @@ impl Default for Settings {
         Self {
             library_folder: default_library_folder(),
             server_port: 2283,
-            database_port: 54329,
+            database_port: 15432,
             ml_port: 3003,
             runtime_root: String::new(),
             allow_phones: true,

@@ -93,6 +93,9 @@ pub struct Runtime {
     pub desired: bool,
     pub services: Vec<Service>,
     database_ready: bool,
+    /// Resolved database port for this session; falls back to `settings.database_port`
+    /// unless that port cannot be bound (e.g. Windows Hyper-V/WSL2 excluded port range).
+    active_database_port: Option<u16>,
     /// Set on the first spawn so `stop` can remove pid files without needing the
     /// settings that produced them.
     logs_dir: Option<PathBuf>,
@@ -108,6 +111,7 @@ impl Default for Runtime {
                 Service::new("ml", "Machine learning", "Not installed"),
             ],
             database_ready: false,
+            active_database_port: None,
             logs_dir: None,
         }
     }
@@ -353,7 +357,7 @@ impl Runtime {
     }
 
     fn tick_database(&mut self, settings: &Settings, layout: &Layout) {
-        let port = settings.database_port;
+        let port = self.database_port(settings);
 
         match self.services[0].state {
             State::Running => {
@@ -390,7 +394,7 @@ impl Runtime {
         let database_running = self.services[0].state == State::Running;
 
         if database_running && !self.database_ready {
-            match ensure_database(settings) {
+            match ensure_database(settings, self.database_port(settings)) {
                 Ok(true) => self.database_ready = true,
                 // The port is open but the cluster is still replaying its WAL.
                 // That is normal after a hard stop: wait instead of failing.
@@ -505,10 +509,16 @@ impl Runtime {
         }
     }
 
+    fn database_port(&self, settings: &Settings) -> u16 {
+        self.active_database_port.unwrap_or(settings.database_port)
+    }
+
     fn spawn_database(&mut self, settings: &Settings, layout: &Layout) -> io::Result<()> {
         layout.create()?;
         self.logs_dir = Some(layout.logs.clone());
         reclaim_port(settings.database_port, &["postgres"]);
+        let port = resolve_bindable_port(settings.database_port)?;
+        self.active_database_port = Some(port);
         if !layout.is_initialised() {
             init_cluster(settings, layout)?;
         }
@@ -519,7 +529,7 @@ impl Runtime {
             .arg("-D")
             .arg(&layout.database)
             .arg("-p")
-            .arg(settings.database_port.to_string())
+            .arg(port.to_string())
             .current_dir(&bin)
             .stdin(Stdio::null())
             .stdout(Stdio::from(layout.log_file("postgres")?))
@@ -587,7 +597,7 @@ impl Runtime {
             .env("IMMICH_PORT", settings.server_port.to_string())
             .env("IMMICH_MEDIA_LOCATION", &layout.media)
             .env("DB_HOSTNAME", "127.0.0.1")
-            .env("DB_PORT", settings.database_port.to_string())
+            .env("DB_PORT", self.database_port(settings).to_string())
             .env("DB_USERNAME", "postgres")
             .env("DB_PASSWORD", "postgres")
             .env("DB_DATABASE_NAME", "immich")
@@ -714,9 +724,22 @@ fn init_cluster(settings: &Settings, layout: &Layout) -> io::Result<()> {
 /// opened its port can still answer "the database system is starting up", and
 /// treating that as "no database" used to run `createdb` into a cluster that was
 /// not ready — which then reported "database already exists" and failed the row.
-fn ensure_database(settings: &Settings) -> io::Result<bool> {
+fn resolve_bindable_port(preferred: u16) -> io::Result<u16> {
+    if std::net::TcpListener::bind(("127.0.0.1", preferred)).is_ok() {
+        return Ok(preferred);
+    }
+    for candidate in 15432..15532 {
+        if std::net::TcpListener::bind(("127.0.0.1", candidate)).is_ok() {
+            return Ok(candidate);
+        }
+    }
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    Ok(listener.local_addr()?.port())
+}
+
+fn ensure_database(settings: &Settings, database_port: u16) -> io::Result<bool> {
     let bin = pg_bin(settings);
-    let port = settings.database_port.to_string();
+    let port = database_port.to_string();
 
     match database_exists(&bin, &port)? {
         Some(true) => return Ok(true),
