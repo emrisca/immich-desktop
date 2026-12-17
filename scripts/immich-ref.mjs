@@ -9,4 +9,4 @@
 export const IMMICH_REF = "v3.4.3";
 
 /** Patched relative to the repository root. */
-export const PATCH_FILE = "immich/v3.3.5-desktop.patch";
+export const PATCH_FILE = "immich/v3.4.3-desktop.patch";
