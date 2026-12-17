@@ -1,5 +1,10 @@
 import { useEffect, useState } from "react";
-import { isMac } from "@/app/platform";
+
+// Use OS-native window control placement and style: Mac traffic lights on the
+// left on macOS, standard min/max/close buttons on the right on Windows/Linux.
+const isMac =
+  typeof navigator !== "undefined" &&
+  /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
 
 // The window API only exists inside Tauri. In a browser preview the controls are
 // rendered but inert, so the layout can still be judged.
