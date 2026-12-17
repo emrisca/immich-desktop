@@ -9,6 +9,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
 # The same loop northstar-desktop uses: a tag whose version equals
 # `src-tauri/tauri.conf.json` builds that platform's installers, signs the
 # updater artifact with the repository's minisign key, and attaches everything to
@@ -41,6 +45,10 @@ jobs:
           cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
 
       # The assembler builds the Immich server and its web UI from the pinned
       # checkout, and that build is driven by pnpm.
@@ -88,6 +96,10 @@ jobs:
           cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
 
       - run: npm install -g pnpm@11
 
