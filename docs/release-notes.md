@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased: backups that work
+## 0.2.0: Backups that work
 
 Immich 3.4.3. Upgrading changes the library's database and cannot be undone, so copy the library
 folder first.
