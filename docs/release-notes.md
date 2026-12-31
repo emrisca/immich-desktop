@@ -1,5 +1,10 @@
 # Release notes
 
+## 0.2.1
+
+The first 0.2 release with a Windows installer. 0.2.0 was published for macOS only and has the
+same features.
+
 ## 0.2.0: Backups that work
 
 Immich 3.4.3. Upgrading changes the library's database and cannot be undone, so copy the library
