@@ -74,6 +74,10 @@ jobs:
           releaseBody: |
             Download the installer below.
 
+            Before updating: this upgrades Immich to 3.4.3 and changes your library's database, which
+            cannot be undone. Quit the app and copy your library folder first. Afterwards, click
+            Allow through firewall once more; phones connect on private networks only.
+
             macOS: the app is ad-hoc signed, not notarised, so the first launch needs
             right-click > Open. Windows: the installer is not code-signed, so SmartScreen
             needs More info > Run anyway, and the firewall prompt has to be allowed on
@@ -126,6 +130,10 @@ jobs:
           releaseName: Immich Desktop v__VERSION__
           releaseBody: |
             Download the installer below.
+
+            Before updating: this upgrades Immich to 3.4.3 and changes your library's database, which
+            cannot be undone. Quit the app and copy your library folder first. Afterwards, click
+            Allow through firewall once more; phones connect on private networks only.
 
             macOS: the app is ad-hoc signed, not notarised, so the first launch needs
             right-click > Open. Windows: the installer is not code-signed, so SmartScreen
