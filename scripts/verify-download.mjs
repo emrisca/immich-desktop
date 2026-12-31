@@ -61,3 +61,10 @@ export async function verifyDownload(url, file) {
     throw new Error(`checksum mismatch for ${path.basename(file)}\n  expected ${want}\n  got      ${got}`);
   }
 }
+
+/** The shipped model, checked file by file after it is fetched. */
+export async function verifyModels(dir) {
+  for (const [file, want] of Object.entries(MODEL_PINS)) {
+    if ((await sha256(path.join(dir, file))) !== want) throw new Error(`checksum mismatch for ${file}`);
+  }
+}

@@ -57,7 +57,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { fixServerDeps } from "./fix-server-deps.mjs";
-import { verifyDownload } from "./verify-download.mjs";
+import { verifyDownload, verifyModels } from "./verify-download.mjs";
 import { IMMICH_REF, PATCH_FILE } from "./immich-ref.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -830,6 +830,7 @@ async function fetchMachineLearning() {
     // into ml/models through CLIP_MODEL_DIR for the next build to reuse.
     sh(process.execPath, ["fetch-models.mjs"], target, { ...runtimeNodeEnv(), CLIP_MODEL_DIR: models });
   }
+  await verifyModels(models);
   cpRecursive(models, path.join(target, "models"));
   note(`${relRuntime()}/ml/models`);
 }
