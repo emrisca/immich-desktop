@@ -30,6 +30,11 @@ pub struct Settings {
     /// written by a newer build must load here, and an unknown value falls back
     /// to the default instead of leaving the window unstyled.
     pub ui_style: String,
+    /// Set once this library's server has an admin account. Until then it only
+    /// listens on this computer.
+    pub account_ready: bool,
+    /// Closing the window keeps the server running in the tray.
+    pub keep_running: bool,
 }
 
 impl Default for Settings {
@@ -44,6 +49,8 @@ impl Default for Settings {
             api_key: String::new(),
             watch_folder: String::new(),
             ui_style: String::from(crate::DEFAULT_UI_STYLE),
+            account_ready: false,
+            keep_running: true,
         }
     }
 }

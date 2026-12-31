@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
  * Package the Corresponding Source for a build: upstream Immich at the pinned
- * ref with `immich/v3.3.5-desktop.patch` applied.
+ * ref with `immich/v3.4.3-desktop.patch` applied.
  *
  *   node scripts/package-core-source.mjs
- *   node scripts/package-core-source.mjs --from spike/.work/immich
+ *   node scripts/package-core-source.mjs --from .win-build/immich
  *
  * A build conveys the compiled Immich server, its web UI and the core plugin
  * wasm. Immich is AGPL-3.0, so everyone who receives that build is entitled to
@@ -24,8 +24,8 @@
  *
  * Output goes to `release/` (gitignored):
  *
- *   release/immich-v3.3.5-desktop-source-<date>.tar.gz
- *   release/immich-v3.3.5-desktop-source-<date>.tar.gz.sha256
+ *   release/immich-v3.4.3-desktop-source-<date>.tar.gz
+ *   release/immich-v3.4.3-desktop-source-<date>.tar.gz.sha256
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -98,7 +98,7 @@ if (immichRef !== IMMICH_REF) {
 // The four things a build actually compiles into what it ships. `web` is the one
 // a pruned checkout tends to be missing, and its absence is invisible until
 // somebody tries to rebuild the web UI from an archive that promised to contain
-// it. `spike/.work/immich` has no `web/`, which is why the check is here.
+// it. `.win-build/immich` has no `web/`, which is why the check is here.
 const REQUIRED = ["server/src", "web/src", "packages/plugin-core", "pnpm-lock.yaml"];
 function requireComplete(dir, label) {
   const absent = REQUIRED.filter((entry) => !existsSync(path.join(dir, entry)));

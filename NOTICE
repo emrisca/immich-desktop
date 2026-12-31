@@ -17,11 +17,12 @@ There is no warranty, to the extent permitted by law.
 This is not a preference that can be relaxed by editing a field. Two pieces of
 this repository are modifications of Immich, and Immich is AGPL-3.0:
 
-1. **`immich/v3.3.5-desktop.patch`** edits 11 files of the Immich server
+1. **`immich/v3.4.3-desktop.patch`** edits 13 files of the Immich server
    (`server/src/…`): it replaces the Redis/BullMQ queue with a Postgres-backed
    one, drops the Redis socket.io adapter, decodes HEIC through FFmpeg when
    sharp cannot, tolerates missing geodata, and fixes two POSIX-only path
-   assumptions that break on Windows. A patch that modifies AGPL source is
+   assumptions that break on Windows. It also makes database
+   backup and restore work with the bundled PostgreSQL tools and without Redis. A patch that modifies AGPL source is
    itself AGPL-licensed.
 2. **The `immich-plugin-core` plugin** that a build ships in
    `runtime/plugins/immich-plugin-core` is compiled from Immich's own
@@ -45,8 +46,8 @@ AGPL-3.0 whatever happens.
 
 ## Changes to Immich
 
-Immich v3.3.5 is modified. Every changed file and every hunk is visible in
-`immich/v3.3.5-desktop.patch`; `immich/README.md` lists the files and the
+Immich v3.4.3 is modified. Every changed file and every hunk is visible in
+`immich/v3.4.3-desktop.patch`; `immich/README.md` lists the files and the
 reasons. The upstream revision they apply to is pinned in `scripts/immich-ref.mjs`,
 which every assembler reads so a build and its source archive cannot disagree.
 
@@ -56,12 +57,12 @@ Immich's AGPL requires that anyone who receives a built app can also get the
 source that produced it. To reconstruct it:
 
 ```sh
-git clone --depth 1 --branch v3.3.5 https://github.com/immich-app/immich.git
-cd immich && git apply /path/to/immich/v3.3.5-desktop.patch
+git clone --depth 1 --branch v3.4.3 https://github.com/immich-app/immich.git
+cd immich && git apply /path/to/immich/v3.4.3-desktop.patch
 ```
 
-then build with `scripts/prepare-runtime-macos.mjs` (macOS) — parking that the
-Windows runtime assembler does not exist yet, as `SHARE.md` explains.
+then build with `scripts/prepare-runtime-macos.mjs` (macOS) or
+`scripts/prepare-runtime-windows.mjs` (Windows).
 
 `scripts/package-core-source.mjs` does that for you. It writes
 `release/immich-<ref>-desktop-source-<date>.tar.gz`, the whole patched tree with

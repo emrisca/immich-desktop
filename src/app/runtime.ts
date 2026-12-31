@@ -194,6 +194,18 @@ export function installUpdate(): Promise<void> {
   return call<void>("update_install");
 }
 
+export type Backup = { name: string; bytes: number; made: number };
+export type Backups = { folder: string; items: Backup[] };
+export type Background = { keepRunning: boolean; startAtLogin: boolean };
+
+export const fetchBackups = () => call<Backups>("list_backups");
+export const backUpNow = () => call<void>("back_up_now");
+export const openBackupFolder = () => call<void>("open_backup_folder");
+
+export const fetchBackground = () => call<Background>("background_options");
+export const setKeepRunning = (enabled: boolean) => call<void>("set_keep_running", { enabled });
+export const setStartAtLogin = (enabled: boolean) => call<void>("set_start_at_login", { enabled });
+
 /** The address to paste into the phone app. */
 export function serverUrl(status: Status): string {
   const host = status.lanAddress ?? "127.0.0.1";

@@ -9,8 +9,8 @@ this is the working document behind it.
 | Path | Origin | Licence |
 | --- | --- | --- |
 | `src/`, `src-tauri/src/`, `src/ui/` | original work | AGPL-3.0-only |
-| `scripts/`, `ml/`, `spike/`, `docs/`, `*.md` | original work | AGPL-3.0-only |
-| `immich/v3.3.5-desktop.patch` | **modification of Immich v3.3.5** | AGPL-3.0 (upstream's) |
+| `scripts/`, `ml/`, `docs/`, `*.md` | original work | AGPL-3.0-only |
+| `immich/v3.4.3-desktop.patch` | **modification of Immich v3.4.3** | AGPL-3.0 (upstream's) |
 
 `AGPL-3.0-only` is the SPDX identifier used in `package.json`, `ml/package.json`
 and `src-tauri/Cargo.toml`. Immich's own `package.json` says `AGPL-3.0`, which
@@ -30,8 +30,8 @@ than to pushing commits.
 
 | Component | Version here | Source | Licence |
 | --- | --- | --- | --- |
-| Immich server (`dist/main.js` + deployed `node_modules`) | 3.3.5 + patch | built from the patched checkout | AGPL-3.0 |
-| Immich web UI (`runtime/www`) | 3.3.5 | same build | AGPL-3.0 |
+| Immich server (`dist/main.js` + deployed `node_modules`) | 3.4.3 + patch | built from the patched checkout | AGPL-3.0 |
+| Immich web UI (`runtime/www`) | 3.4.3 | same build | AGPL-3.0 |
 | `immich-plugin-core` wasm | 2.0.1 | `packages/plugin-core`, built by the assemblers | AGPL-3.0 |
 | FFmpeg | gyan.dev essentials (9.0.2 when last assembled) | Windows: gyan.dev build. macOS: npm `ffmpeg-static` | **GPL-3.0** |
 | ffprobe | same release | Windows: gyan.dev. macOS: `@ffprobe-installer/ffprobe` (LGPL-2.1) | GPL-3.0 / LGPL-2.1 |
@@ -72,7 +72,7 @@ cd src-tauri && cargo metadata --format-version 1 | jq -r '.packages[] | "\(.nam
 
 | Clause | What it means here | State |
 | --- | --- | --- |
-| §5(a) | Say that the files were changed, and when | `immich/README.md` and the patch list every changed file; upstream is pinned at v3.3.5 |
+| §5(a) | Say that the files were changed, and when | `immich/README.md` and the patch list every changed file; upstream is pinned at v3.4.3 |
 | §5(b) | Keep the licence and notices with the conveyed source | `LICENSE`, `NOTICE` |
 | §6 | Conveying object code requires the Corresponding Source | Produced by `scripts/package-core-source.mjs`, which still has to be attached to each release |
 | §13 | Users interacting over a network get an offer of source | Not needed for the intended use; see below |
@@ -87,7 +87,7 @@ for someone who can reach the same upstream commit.
 `scripts/package-core-source.mjs` writes that source. It clones the pinned ref,
 applies the patch, drops `.git` and every `node_modules`, and packs the rest into
 `release/immich-<ref>-desktop-source-<date>.tar.gz` with a `.sha256` beside it:
-74 MB for v3.3.5, which is small next to the installer.
+74 MB for v3.4.3, which is small next to the installer.
 
 Two checks in that script exist because of failures seen while building it. It
 refuses a source tree with no `web/src`, since a pruned working copy packs into an

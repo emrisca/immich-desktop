@@ -86,42 +86,35 @@ pub enum Outcome {
     Duplicate,
 }
 
-/// One asset, one request. The body is built in memory; a multi-gigabyte video
-/// is refused rather than streamed, because a half-read body would leave the
-/// server with a truncated asset.
+/// One asset, one request. The file is streamed from disk, so its size does not
+/// matter to this process's memory.
 pub fn upload(port: u16, api_key: &str, path: &Path) -> Result<Outcome, String> {
-    let metadata = fs::metadata(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    if metadata.len() > 2 * 1024 * 1024 * 1024 {
-        return Err(format!("{} is larger than 2 GB", path.display()));
-    }
-    let mut data = Vec::with_capacity(metadata.len() as usize);
-    fs::File::open(path)
-        .and_then(|mut file| file.read_to_end(&mut data))
-        .map_err(|error| format!("{}: {error}", path.display()))?;
+    let fail = |error: std::io::Error| format!("{}: {error}", path.display());
+    let file = fs::File::open(path).map_err(fail)?;
+    let metadata = file.metadata().map_err(fail)?;
+    let size = metadata.len();
 
     let name = path
         .file_name()
         .and_then(|value| value.to_str())
-        .unwrap_or("upload");
+        .unwrap_or("upload")
+        // A quote or newline would end the header early.
+        .replace(['"', '\r', '\n'], "_");
+    let name = name.as_str();
     let stamp = iso8601(metadata.modified().unwrap_or(SystemTime::now()));
     let mime = mime_for(path);
 
-    let mut body = Vec::with_capacity(data.len() + 1024);
+    let mut preamble = String::new();
     for (field, value) in [("fileCreatedAt", stamp.as_str()), ("fileModifiedAt", stamp.as_str()), ("filename", name)] {
-        body.extend_from_slice(format!("--{BOUNDARY}\r\n").as_bytes());
-        body.extend_from_slice(
-            format!("Content-Disposition: form-data; name=\"{field}\"\r\n\r\n").as_bytes(),
-        );
-        body.extend_from_slice(value.as_bytes());
-        body.extend_from_slice(b"\r\n");
+        preamble.push_str(&format!(
+            "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{field}\"\r\n\r\n{value}\r\n"
+        ));
     }
-    body.extend_from_slice(format!("--{BOUNDARY}\r\n").as_bytes());
-    body.extend_from_slice(
-        format!("Content-Disposition: form-data; name=\"assetData\"; filename=\"{name}\"\r\n").as_bytes(),
-    );
-    body.extend_from_slice(format!("Content-Type: {mime}\r\n\r\n").as_bytes());
-    body.extend_from_slice(&data);
-    body.extend_from_slice(format!("\r\n--{BOUNDARY}--\r\n").as_bytes());
+    preamble.push_str(&format!(
+        "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"assetData\"; filename=\"{name}\"\r\nContent-Type: {mime}\r\n\r\n"
+    ));
+    let tail = format!("\r\n--{BOUNDARY}--\r\n");
+    let length = preamble.len() as u64 + size + tail.len() as u64;
 
     let head = format!(
         "POST /api/assets HTTP/1.1\r\n\
@@ -129,9 +122,8 @@ pub fn upload(port: u16, api_key: &str, path: &Path) -> Result<Outcome, String> 
          x-api-key: {api_key}\r\n\
          Accept: application/json\r\n\
          Content-Type: multipart/form-data; boundary={BOUNDARY}\r\n\
-         Content-Length: {}\r\n\
-         Connection: close\r\n\r\n",
-        body.len()
+         Content-Length: {length}\r\n\
+         Connection: close\r\n\r\n"
     );
 
     let mut stream = TcpStream::connect(("127.0.0.1", port))
@@ -142,7 +134,15 @@ pub fn upload(port: u16, api_key: &str, path: &Path) -> Result<Outcome, String> 
         .map_err(|error| error.to_string())?;
     stream
         .write_all(head.as_bytes())
-        .and_then(|_| stream.write_all(&body))
+        .and_then(|_| stream.write_all(preamble.as_bytes()))
+        .and_then(|_| {
+            // Never past the announced length, and a file that shrank fails.
+            let sent = std::io::copy(&mut file.take(size), &mut stream)?;
+            if sent < size {
+                return Err(std::io::Error::other("the file changed while it was being read"));
+            }
+            stream.write_all(tail.as_bytes())
+        })
         .and_then(|_| stream.flush())
         .map_err(|error| format!("upload of {name} failed: {error}"))?;
 

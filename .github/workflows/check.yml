@@ -1,0 +1,64 @@
+name: Check
+
+# Type check and tests on every push. The release workflow runs only on tags.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      # `src-tauri/rust-toolchain.toml` pins the Windows triple; this wins over it.
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - run: npm run typecheck
+      # The Tauri build script wants both folders to exist.
+      - run: npm run build
+      - run: mkdir runtime
+      - run: cargo test
+        working-directory: src-tauri
+
+  patch:
+    # The Immich patch must still apply and the patched server must compile.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - run: npm install -g pnpm@11
+      - name: Build the patched server
+        run: |
+          ref=$(node -e "import('./scripts/immich-ref.mjs').then(m => console.log(m.IMMICH_REF))")
+          git clone --depth 1 --branch "$ref" https://github.com/immich-app/immich.git "$RUNNER_TEMP/immich"
+          cd "$RUNNER_TEMP/immich"
+          git apply "$GITHUB_WORKSPACE/immich/$ref-desktop.patch"
+          pnpm install --no-frozen-lockfile
+          pnpm --config.verify-deps-before-run=false --filter 'immich...' build

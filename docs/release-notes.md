@@ -1,5 +1,19 @@
 # Release notes
 
+## Unreleased: backups that work
+
+Immich 3.4.3. Upgrading changes the library's database and cannot be undone, so copy the library
+folder first.
+
+- Database backup and restore work, and a backup is made daily while the app runs.
+- Quitting shuts Postgres down cleanly, and an update stops the services before installing.
+- Phones can connect on private networks only. Click **Allow through firewall** once more to
+  replace the old rule.
+- The server listens only on this computer until the first account exists.
+- Closing the window keeps the server running in the tray; **Start when I sign in** is in Settings.
+- Startup no longer stops other programs that happen to use its ports.
+- Large files import without being loaded into memory, and the 2 GB limit is gone.
+
 ## 0.1.3 — A cold start that waits for its database
 
 A hard stop leaves Postgres replaying its WAL with its port already open. When `createdb` reached

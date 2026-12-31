@@ -14,7 +14,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri-plugin-single-instance = "2"
@@ -24,6 +24,9 @@ tauri-plugin-dialog = "2.7.3"
 # the Windows build ever linked it, and the macOS build failed on it.
 qrcode = { version = "0.14", default-features = false }
 tauri-plugin-updater = "2"
+tauri-plugin-autostart = "2"
+# Every network interface, to pick the address a phone can reach.
+if-addrs = "0.13"
 
 # Elevating the firewall rule. ShellExecuteW rather than a PowerShell one-liner:
 # an unsigned app spawning `powershell -EncodedCommand` at startup is the shape
@@ -35,6 +38,9 @@ windows-sys = { version = "0.61", features = [
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
   "Win32_Storage_FileSystem",
+  "Win32_Foundation",
+  "Win32_System_Registry",
+  "Win32_System_Threading",
 ] }
 
 # statvfs for the same number on macOS and Linux.

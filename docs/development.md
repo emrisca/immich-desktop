@@ -207,7 +207,6 @@ src-tauri/              the window and the supervisor: runtime, layout, import, 
 scripts/                runtime assemblers, per-platform build scripts, plugin build, source packaging
 immich/                 the Immich patch and what each change fixes
 ml/                     CLIP service for smart search
-spike/                  M0 probes, and the results they produced
 ```
 
 ## Appearance

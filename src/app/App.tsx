@@ -121,7 +121,7 @@ export function App() {
                 onChooseFolder={runtime.chooseFolder}
               />
             ) : null}
-            {view === "backups" ? <Backups /> : null}
+            {view === "backups" ? <Backups onOpenLibrary={() => void showLibrary()} /> : null}
             {view === "logs" ? <Logs /> : null}
             {/* One window on both platforms, so the picker is always here. */}
             {view === "settings" ? (

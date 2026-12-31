@@ -16,4 +16,11 @@ await AutoTokenizer.from_pretrained(MODEL);
 await AutoProcessor.from_pretrained(MODEL);
 await CLIPTextModelWithProjection.from_pretrained(MODEL, { dtype: "q8" });
 await CLIPVisionModelWithProjection.from_pretrained(MODEL, { dtype: "q8" });
+// The shipped model is checked file by file; another one named in CLIP_MODEL is not pinned.
+if (MODEL === "Xenova/clip-vit-base-patch32") {
+  const { MODEL_PINS, sha256 } = await import("../scripts/verify-download.mjs");
+  for (const [file, want] of Object.entries(MODEL_PINS)) {
+    if ((await sha256(`${env.cacheDir}/${file}`)) !== want) throw new Error(`checksum mismatch for ${file}`);
+  }
+}
 console.log("done");

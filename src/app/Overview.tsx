@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { connection, library, services as mockServices, type ServiceState } from "@/app/data";
 import { ImportCard } from "@/app/ImportCard";
-import { phoneQr, serverUrl, type Status } from "@/app/runtime";
+import { phoneQr, serverUrl, type ServiceState, type Status } from "@/app/runtime";
 import { Button } from "@/ui/Button";
 import { Panel } from "@/ui/Panel";
 import { Switch } from "@/ui/Switch";
@@ -11,7 +10,7 @@ type Row = {
   name: string;
   detail: string;
   port: string;
-  state: ServiceState | "failed";
+  state: ServiceState | "offline";
 };
 
 const stateLabel: Record<string, string> = {
@@ -39,27 +38,18 @@ type Props = {
   libraryError: string | null;
 };
 
-function rows(status: Status | null, live: boolean): Row[] {
-  if (live && status) {
-    return status.services.map((service) => ({
-      id: service.id,
-      name: service.name,
-      detail: service.detail,
-      port: service.port ? `:${service.port}` : "",
-      state: service.state === "stopped" ? "offline" : service.state,
-    }));
-  }
-  return mockServices.map((service) => ({
+function rows(status: Status | null): Row[] {
+  return (status?.services ?? []).map((service) => ({
     id: service.id,
     name: service.name,
     detail: service.detail,
-    port: service.state === "absent" ? "Not installed" : service.port,
-    state: service.state,
+    port: service.port ? `:${service.port}` : "",
+    state: service.state === "stopped" ? "offline" : service.state,
   }));
 }
 
-function Services({ status, live }: { status: Status | null; live: boolean }) {
-  const list = rows(status, live);
+function Services({ status }: { status: Status | null }) {
+  const list = rows(status);
   const running = list.filter((row) => row.state === "running").length;
 
   return (
@@ -108,12 +98,12 @@ function PhoneCard({
 
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
-  const url = live && status ? serverUrl(status) : connection.url;
+  const url = status ? serverUrl(status) : "";
   // Split only for line breaking; `copy` and the QR still use the whole `url`.
   const gap = url.indexOf("://");
   const scheme = gap === -1 ? "" : url.slice(0, gap + 3);
   const rest = gap === -1 ? url : url.slice(gap + 3);
-  const waiting = live && !status?.lanAddress;
+  const waiting = !status?.lanAddress;
   // The code is generated from the same string the card prints, so a phone that
   // scans it cannot end up on a different server than a phone that copied it.
   const scanable = !waiting && url.startsWith("http");
@@ -224,42 +214,32 @@ function PhoneCard({
   );
 }
 
-function LibrarySummary({ status, live }: { status: Status | null; live: boolean }) {
-  const folder = live && status ? status.folder : library.folder;
-  const ready = live ? Boolean(status?.initialised) : false;
-  const value = live ? (ready ? 100 : 0) : library.share;
+function LibrarySummary({ status }: { status: Status | null }) {
+  const ready = Boolean(status?.initialised);
 
   return (
     <Panel>
       <div className="section-head">
         <p className="eyebrow">Library</p>
-        <span className="section-head__note">
-          {live ? (ready ? "database ready" : "not initialised") : `${library.used} used`}
-        </span>
+        <span className="section-head__note">{ready ? "database ready" : "not initialised"}</span>
       </div>
       <div className="mono" style={{ fontSize: 12, color: "var(--ink-2)" }}>
-        {folder}
+        {status?.folder}
       </div>
       <div className="meter">
         <div className="meter__head">
-          <span>
-            {live
-              ? ready
-                ? "Postgres cluster initialised"
-                : "First run will initialise the cluster"
-              : `${library.photos.toLocaleString()} photos · ${library.videos} videos`}
-          </span>
-          <span>{live ? "sizes on Storage" : `${library.free} free`}</span>
+          <span>{ready ? "Postgres cluster initialised" : "First run will initialise the cluster"}</span>
+          <span>sizes on Storage</span>
         </div>
         <div
           className="meter__track"
           role="meter"
-          aria-valuenow={value}
+          aria-valuenow={ready ? 100 : 0}
           aria-valuemin={0}
           aria-valuemax={100}
           aria-label="Library setup"
         >
-          <div className="meter__fill" style={{ width: `${value}%` }} />
+          <div className="meter__fill" style={{ width: ready ? "100%" : "0%" }} />
         </div>
       </div>
     </Panel>
@@ -283,8 +263,8 @@ export function Overview({
   const starting = !running && (status?.desired ?? false);
 
   const port = status?.serverPort;
-  const address = live ? (status?.lanAddress ?? "this computer only") : connection.host;
-  const folder = live && status ? status.folder : library.folder;
+  const address = status?.lanAddress ?? "this computer only";
+  const folder = status?.folder ?? "";
   const leaf = folder.split(/[\\/]/).filter(Boolean).pop() ?? folder;
 
   return (
@@ -295,8 +275,8 @@ export function Overview({
           <h1 className="display display--gradient">Your photos, on your machine.</h1>
           <p className="lede">
             Starting the server also starts its Postgres database and its job queue, without
-            Docker and without a terminal. All three run out of the folder you chose, and your
-            phone reaches them over the local network.
+            Docker and without a terminal. Your library stays in the folder you chose, and your
+            phone reaches it over the local network.
           </p>
 
           {live ? (
@@ -349,11 +329,11 @@ export function Overview({
         />
       </div>
 
-      <Services status={status} live={live} />
+      <Services status={status} />
 
       <div className="split">
         <ImportCard status={status} live={live} running={running} />
-        <LibrarySummary status={status} live={live} />
+        <LibrarySummary status={status} />
       </div>
     </div>
   );

@@ -1,7 +1,5 @@
 node_modules
 dist
-spike/node_modules
-spike/.work
 src-tauri/target
 # Windows also keeps an explicitly named MSVC tree beside it on this machine.
 src-tauri/target-*

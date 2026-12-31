@@ -19,6 +19,7 @@
         "minWidth": 640,
         "minHeight": 560,
         "resizable": true,
+        "visible": false,
         "fullscreen": false,
         "decorations": false,
         "theme": "Dark",

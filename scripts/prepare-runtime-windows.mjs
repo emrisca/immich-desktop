@@ -56,6 +56,8 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
+import { fixServerDeps } from "./fix-server-deps.mjs";
+import { verifyDownload } from "./verify-download.mjs";
 import { IMMICH_REF, PATCH_FILE } from "./immich-ref.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -189,7 +191,7 @@ function has(command) {
 
 // ── downloads and archives ───────────────────────────────────────────────────
 
-async function download(url, destination) {
+async function fetchFile(url, destination) {
   if (dryRun) {
     note(`would download ${url}`);
     note(`            → ${path.relative(root, destination)}`);
@@ -231,6 +233,11 @@ async function download(url, destination) {
       await new Promise((resolve) => setTimeout(resolve, 2000 * attempt));
     }
   }
+}
+
+async function download(url, destination) {
+  await fetchFile(url, destination);
+  if (!dryRun) await verifyDownload(url, destination);
 }
 
 /// Windows' bsdtar, by absolute path. Git Bash's GNU tar is first on PATH and
@@ -589,7 +596,7 @@ async function fetchServer() {
   if (!existsSync(path.join(work, ".git"))) {
     rmSync(work, { recursive: true, force: true });
     mkdirSync(cache, { recursive: true });
-    sh("git", ["clone", "--depth", "1", "--branch", immichRef, "https://github.com/immich-app/immich.git", work]);
+    sh("git", ["-c", "core.autocrlf=false", "clone", "--depth", "1", "--branch", immichRef, "https://github.com/immich-app/immich.git", work]);
   } else {
     note("reusing .win-build/immich");
   }
@@ -667,6 +674,8 @@ async function fetchServer() {
       cpRecursive(from, to);
     }
   }
+  fixServerDeps(serverDir);
+
   if (!existsSync(path.join(serverDir, "dist", "main.js"))) {
     die(`the server build produced no dist/main.js in ${serverDir}`);
   }

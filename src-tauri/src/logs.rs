@@ -16,6 +16,25 @@ use crate::layout::Layout;
 /// whole even when the file has been growing for weeks.
 const TAIL_BYTES: u64 = 192 * 1024;
 
+/// Past this a log is copied to `<name>.log.1` and emptied.
+pub const MAX_LOG_BYTES: u64 = 10 * 1024 * 1024;
+
+/// Keep the logs bounded. Copy and truncate, not rename: the running services
+/// hold these files open in append mode and carry on at the new end.
+pub fn rotate(dir: &Path, limit: u64) {
+    for name in ["server", "postgres", "ml"] {
+        let file = dir.join(format!("{name}.log"));
+        if fs::metadata(&file).is_ok_and(|meta| meta.len() > limit)
+            && fs::copy(&file, dir.join(format!("{name}.log.1"))).is_ok()
+        {
+            let _ = fs::OpenOptions::new()
+                .write(true)
+                .open(&file)
+                .and_then(|open| open.set_len(0));
+        }
+    }
+}
+
 const DEFAULT_LINES: usize = 300;
 const MAX_LINES: usize = 1000;
 
@@ -241,6 +260,17 @@ mod tests {
     fn an_unknown_source_is_an_error_rather_than_an_empty_pane() {
         let dir = scratch("unknown");
         assert!(read(&layout_for(&dir), "ml", None).is_err());
+    }
+
+    #[test]
+    fn a_large_log_is_copied_aside_and_emptied() {
+        let dir = std::env::temp_dir().join(format!("immich-rotate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("server.log"), "0123456789").unwrap();
+        super::rotate(&dir, 4);
+        assert_eq!(std::fs::metadata(dir.join("server.log")).unwrap().len(), 0);
+        assert_eq!(std::fs::read(dir.join("server.log.1")).unwrap(), b"0123456789");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

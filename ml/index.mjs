@@ -200,7 +200,8 @@ await load().then(
   () => console.log(`clip ready on ${PORT}`),
   (error) => {
     console.error("clip model failed to load:", error?.message ?? error);
-    process.exitCode = 1;
+    // Exit rather than listen: an answering port reads as "Running".
+    process.exit(1);
   },
 );
 server.listen(PORT, "127.0.0.1");

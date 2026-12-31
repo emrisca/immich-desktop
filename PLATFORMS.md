@@ -58,9 +58,8 @@ the `uuid-ossp` extension Immich's schema uses.
 | `src-tauri/tauri.conf.json` | Shared base: window, resources (`../runtime/` to `runtime/`), icons. Each platform's `tauri.<platform>.conf.json` sets its own `targets`, so the base one is only what the bundler falls back to on an unsupported platform. |
 | `src-tauri/icons/` | Every platform file (`icns`, `ico`, the PNG sizes, the Windows tile logos) is generated from `icon-source.svg` by `npx tauri icon src-tauri/icons/icon-source.svg`. Edit the SVG, never the bitmaps. |
 | `src-tauri/Cargo.toml`, `Cargo.lock` | One dependency set. `qrcode` is a normal dependency because `qr.rs` draws the QR on every platform. |
-| `immich/v3.3.5-desktop.patch` | The 11 upstream changes. Platform-neutral by design: no-Redis queue, ffmpeg HEIC, absolute-path fixes that work on `C:\` and `/`. |
+| `immich/v3.4.3-desktop.patch` | The 11 upstream changes. Platform-neutral by design: no-Redis queue, ffmpeg HEIC, absolute-path fixes that work on `C:\` and `/`. |
 | `ml/` | CLIP service. `fetch-models.mjs` writes to `ml/models` unless `CLIP_MODEL_DIR` says otherwise. The native half (`onnxruntime-node`, `sharp`) is installed per platform into `runtime/ml`. |
-| `spike/` | M0 evidence, plus the patched Immich checkout (`.work/`, gitignored) on whichever machine has run it. |
 | `src/styles/` and `src/styles/styles/` | The look, and every build loads it. `system.css` holds the two walks — **Light** and **Dark**, Dark the default — as two walks of one ordered ladder for `[data-style="light"]` and `[data-style="dark"]`; the AppKit composition sits beside the components that read it, in `shell.css` for the frame, `page.css` for the section rhythm and `controls.css` for the primitives. The appearance picker, the frame colour `lib.rs` paints and the circle window controls are Mac-only for the same reason. |
 | `PLAN.md` | The design record: what was decided, the M0 evidence behind it, and what was rejected. |
 | `LICENSE`, `NOTICE`, `docs/licensing.md` | The AGPL-3.0 text, what derives from Immich, and what every binary in a build owes. |

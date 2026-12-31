@@ -13,7 +13,7 @@
  *   runtime/node/node              node for this Mac
  *   runtime/pg/{bin,lib,share}     PostgreSQL 17 with pgvector
  *   runtime/ffmpeg/bin/{ffmpeg,ffprobe}
- *   runtime/immich/server          patched Immich v3.3.5 server, self-contained
+ *   runtime/immich/server          patched Immich v3.4.3 server, self-contained
  *   runtime/plugins                Immich's core workflow plugin (wasm)
  *   runtime/www                    the built Immich web UI
  *   runtime/ml                     CLIP service (optional, --skip-ml)
@@ -55,6 +55,8 @@ import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { fixServerDeps } from "./fix-server-deps.mjs";
+import { verifyDownload } from "./verify-download.mjs";
 import { IMMICH_REF, PATCH_FILE } from "./immich-ref.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -116,7 +118,7 @@ function exists(command) {
   }
 }
 
-async function download(url, destination) {
+async function fetchFile(url, destination) {
   if (dryRun) {
     note(`would download ${url}`);
     note(`            → ${path.relative(root, destination)}`);
@@ -162,6 +164,11 @@ async function download(url, destination) {
       await new Promise((resolve) => setTimeout(resolve, 2000 * attempt));
     }
   }
+}
+
+async function download(url, destination) {
+  await fetchFile(url, destination);
+  if (!dryRun) await verifyDownload(url, destination);
 }
 
 function fresh(dir) {
@@ -446,7 +453,7 @@ async function fetchFfmpeg() {
 
 // ── immich server ─────────────────────────────────────────────────────────────
 /// The Immich build must run on the Node the runtime ships, not whichever Node
-/// happens to be on PATH. v3.3.5's `.nvmrc` asks for 24.22.1; on a Node 23 the
+/// happens to be on PATH. v3.4.3's `.nvmrc` asks for 24.22.1; on a Node 23 the
 /// Nest CLI dies with `ERR_REQUIRE_CYCLE_MODULE` while loading its schematics,
 /// which reads like a dependency problem but is only the interpreter. `npm` and
 /// `pnpm` are shebang scripts, so putting the runtime's `node` first on PATH is
@@ -560,6 +567,8 @@ async function fetchServer() {
       cpSync(from, to, { recursive: true });
     }
   }
+  fixServerDeps(serverDir);
+
   if (!existsSync(path.join(serverDir, "dist", "main.js"))) {
     die(`the server build produced no dist/main.js in ${serverDir}`);
   }

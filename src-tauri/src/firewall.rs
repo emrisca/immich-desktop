@@ -11,7 +11,11 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 #[cfg(windows)]
-const RULE: &str = "Immich Desktop server";
+const RULE: &str = "Immich Desktop server (private networks)";
+
+/// Earlier versions opened the server on public networks too, under this name.
+#[cfg(windows)]
+const OLD_RULE: &str = "Immich Desktop server";
 
 /// Whether the rule exists **and** points at this build's node.
 ///
@@ -27,8 +31,9 @@ pub fn allowed(_program: &Path) -> bool {
 
     #[cfg(windows)]
     {
-        match show() {
-            Some(text) => text.contains(&native(_program).to_lowercase()),
+        // The old public rule still standing counts as not done.
+        match show(RULE) {
+            Some(text) => text.contains(&native(_program).to_lowercase()) && show(OLD_RULE).is_none(),
             None => false,
         }
     }
@@ -41,29 +46,18 @@ fn native(path: &Path) -> String {
     crate::layout::plain(path).replace('/', "\\")
 }
 
-/// Whether a rule with our name exists at all, whatever program it points at.
-pub fn present() -> bool {
-    #[cfg(not(windows))]
-    {
-        return true;
-    }
-
-    #[cfg(windows)]
-    {
-        show().is_some()
-    }
-}
-
-/// `netsh` output for our rule, or `None` when no rule matches.
+/// `netsh` output for a rule, or `None` when no rule matches.
 #[cfg(windows)]
-fn show() -> Option<String> {
+fn show(rule: &str) -> Option<String> {
+    use std::os::windows::process::CommandExt;
     let output = Command::new("netsh")
+        .creation_flags(0x0800_0000) // no console window
         .args([
             "advfirewall",
             "firewall",
             "show",
             "rule",
-            &format!("name={RULE}"),
+            &format!("name={rule}"),
             "verbose",
         ])
         .stdin(Stdio::null())
@@ -96,43 +90,52 @@ pub fn install(program: &Path) -> bool {
         }
 
         let target = native(program);
-        let args = format!(
-            "advfirewall firewall add rule name=\"{RULE}\" dir=in action=allow program=\"{target}\" enable=yes profile=any"
-        );
-
-        // A same-named rule pointing at an older install is replaced, not
-        // duplicated; netsh takes one command per call, so this is two prompts.
-        if present() {
-            elevate(&format!("advfirewall firewall delete rule name=\"{RULE}\""));
+        // One netsh command per call, so replacing a rule asks more than once.
+        // Each is waited for: a delete still running could remove the new rule.
+        for old in [OLD_RULE, RULE] {
+            if show(old).is_some()
+                && !elevate(&format!("advfirewall firewall delete rule name=\"{old}\""))
+            {
+                return false;
+            }
         }
-        elevate(&args);
+        elevate(&format!(
+            "advfirewall firewall add rule name=\"{RULE}\" dir=in action=allow program=\"{target}\" enable=yes profile=private,domain"
+        ));
 
         // The elevated process reports nothing back; the rule is the answer.
         allowed(program)
     }
 }
 
+/// Run netsh as administrator and wait for it. False if the prompt was declined.
 #[cfg(windows)]
-fn elevate(arguments: &str) {
-    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+fn elevate(arguments: &str) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
     let verb: Vec<u16> = "runas\0".encode_utf16().collect();
     let file: Vec<u16> = "netsh\0".encode_utf16().collect();
     let params: Vec<u16> = arguments.encode_utf16().chain(std::iter::once(0)).collect();
 
-    // Returns a fake HINSTANCE; anything above 32 means it started. A declined
-    // UAC prompt comes back as 5 (access denied), which `allowed` then catches.
+    // SAFETY: the strings outlive the call, and the handle is closed once.
     unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            verb.as_ptr(),
-            file.as_ptr(),
-            params.as_ptr(),
-            std::ptr::null(),
-            SW_HIDE,
-        );
+        let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_NOCLOSEPROCESS;
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = file.as_ptr();
+        info.lpParameters = params.as_ptr();
+        info.nShow = SW_HIDE;
+        if ShellExecuteExW(&mut info) == 0 || info.hProcess.is_null() {
+            return false;
+        }
+        WaitForSingleObject(info.hProcess, INFINITE);
+        CloseHandle(info.hProcess);
     }
+    true
 }
 
 #[cfg(test)]

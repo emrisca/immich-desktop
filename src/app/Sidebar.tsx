@@ -1,4 +1,5 @@
 import { isMac } from "@/app/platform";
+import { version } from "../../package.json";
 import { Panel } from "@/ui/Panel";
 import type { ViewId } from "@/app/view";
 
@@ -62,14 +63,14 @@ export function Sidebar({ view, onSelect, live }: Props) {
               Settings
             </button>
             <p className="footlink__meta">
-              <span>0.1.1</span>
+              <span>{version}</span>
               <span aria-hidden="true">·</span>
               <span>{live ? "live" : "preview data"}</span>
             </p>
           </>
         ) : (
           <>
-            <span>0.1.0</span>
+            <span>{version}</span>
             <span aria-hidden="true">·</span>
             <span>{live ? "live" : "preview data"}</span>
           </>

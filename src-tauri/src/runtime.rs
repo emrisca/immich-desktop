@@ -99,6 +99,9 @@ pub struct Runtime {
     /// Set on the first spawn so `stop` can remove pid files without needing the
     /// settings that produced them.
     logs_dir: Option<PathBuf>,
+    /// `pg_ctl` and the data directory of the Postgres this run started, so it
+    /// can be asked to shut down instead of being killed.
+    cluster: Option<(PathBuf, PathBuf)>,
 }
 
 impl Default for Runtime {
@@ -113,11 +116,12 @@ impl Default for Runtime {
             database_ready: false,
             active_database_port: None,
             logs_dir: None,
+            cluster: None,
         }
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceView {
     pub id: String,
@@ -128,7 +132,7 @@ pub struct ServiceView {
     pub pid: Option<u32>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusView {
     pub services: Vec<ServiceView>,
@@ -195,12 +199,20 @@ impl Runtime {
                 continue;
             };
             let pid = text.trim().parse::<u32>().ok();
-            let ours = pid.and_then(process_name).is_some_and(|actual| {
-                actual.trim_end_matches(".exe").eq_ignore_ascii_case(expected)
+            // The name alone is not enough: a recycled pid can belong to another
+            // program called `node` or `postgres`.
+            let ours = pid.is_some_and(|pid| {
+                process_name(pid).is_some_and(|actual| {
+                    actual.trim_end_matches(".exe").eq_ignore_ascii_case(expected)
+                        || name == "server" && actual == "immich-api"
+                }) && runs_from(pid, &settings.runtime_root)
             });
             if let Some(pid) = pid {
                 if ours {
                     eprintln!("reaping orphaned {name} ({pid}) from a previous run");
+                    if name == "database" {
+                        stop_cluster(&exe(&pg_bin(settings), "pg_ctl"), &layout.database);
+                    }
                     kill_tree(pid);
                     if !wait_for_exit(pid) {
                         // Keep the record: the next launch still knows what to kill.
@@ -229,21 +241,42 @@ impl Runtime {
     }
 
     /// Stop means stopped: children die now, and nothing restarts them.
+    ///
+    /// Order matters: whatever talks to Postgres goes first, and Postgres is
+    /// asked to shut down so the next start has nothing to recover.
     pub fn stop(&mut self) {
         self.desired = false;
         let logs = self.logs_dir.clone();
-        for service in &mut self.services {
+        for index in [2, 1, 0] {
+            if index == 0 && self.services[0].child.is_some() {
+                if let Some((pg_ctl, data)) = &self.cluster {
+                    stop_cluster(pg_ctl, data);
+                }
+            }
+            let service = &mut self.services[index];
             Self::kill(service, logs.as_deref());
             service.detail = "Stopped".to_string();
         }
         self.database_ready = false;
     }
 
+    /// Restart just the server, for a change to what it listens on.
+    pub fn restart_server(&mut self) {
+        self.kill_service(1);
+        let server = &mut self.services[1];
+        server.restarts = 0;
+        server.retry_at = None;
+    }
+
     fn kill(service: &mut Service, logs_dir: Option<&Path>) {
-        if let Some(child) = service.child.take() {
-            kill_tree(child.id());
-        }
-        if let Some(pid) = service.pid.take() {
+        let pid = service.pid.take();
+        if let Some(mut child) = service.child.take() {
+            // One that has already exited is left alone: its pid may be reused.
+            if !matches!(child.try_wait(), Ok(Some(_))) {
+                kill_tree(child.id());
+                let _ = child.wait();
+            }
+        } else if let Some(pid) = pid {
             kill_tree(pid);
         }
         if let Some(dir) = logs_dir {
@@ -313,7 +346,7 @@ impl Runtime {
             ));
         }
 
-        reclaim_port(settings.ml_port, &["node"]);
+        reclaim_port(settings.ml_port, settings)?;
         let log = self
             .logs_dir
             .clone()
@@ -516,7 +549,8 @@ impl Runtime {
     fn spawn_database(&mut self, settings: &Settings, layout: &Layout) -> io::Result<()> {
         layout.create()?;
         self.logs_dir = Some(layout.logs.clone());
-        reclaim_port(settings.database_port, &["postgres"]);
+        // A foreign listener is fine here: another free port is picked below.
+        let _ = reclaim_port(settings.database_port, settings);
         let port = resolve_bindable_port(settings.database_port)?;
         self.active_database_port = Some(port);
         if !layout.is_initialised() {
@@ -524,6 +558,7 @@ impl Runtime {
         }
 
         let bin = pg_bin(settings);
+        self.cluster = Some((exe(&bin, "pg_ctl"), layout.database.clone()));
         let mut command = Command::new(exe(&bin, "postgres"));
         command
             .arg("-D")
@@ -571,8 +606,8 @@ impl Runtime {
         // Immich rewrites its own process name to `immich-api`, and the orphan a
         // hard kill leaves behind is exactly that: a second listener on this port,
         // bound with SO_REUSEPORT, sharing requests with the new one while its
-        // database is gone. Both names are ours.
-        reclaim_port(settings.server_port, &["node", "immich-api"]);
+        // database is gone.
+        reclaim_port(settings.server_port, settings)?;
 
         // Immich serves its web app from `$IMMICH_BUILD_DATA/www` and loads its
         // workflow plugins from `$IMMICH_BUILD_DATA/plugins`; both live in the
@@ -592,7 +627,13 @@ impl Runtime {
             // lie. Postgres stays on loopback either way.
             .env(
                 "IMMICH_HOST",
-                if settings.allow_phones { "0.0.0.0" } else { "127.0.0.1" },
+                // Never before the admin account exists: whoever reached an empty
+                // server first could claim it.
+                if settings.allow_phones && settings.account_ready {
+                    "0.0.0.0"
+                } else {
+                    "127.0.0.1"
+                },
             )
             .env("IMMICH_PORT", settings.server_port.to_string())
             .env("IMMICH_MEDIA_LOCATION", &layout.media)
@@ -602,6 +643,8 @@ impl Runtime {
             .env("DB_PASSWORD", "postgres")
             .env("DB_DATABASE_NAME", "immich")
             .env("DB_VECTOR_EXTENSION", "pgvector")
+            // Where the patched server finds pg_dump and psql for backups.
+            .env("IMMICH_PG_BIN_DIR", pg_bin(settings))
             .stdin(Stdio::null())
             .stdout(Stdio::from(layout.log_file("server")?))
             .stderr(Stdio::from(layout.log_file("server")?));
@@ -905,33 +948,91 @@ fn sweep_orphans(settings: &Settings, _layout: &Layout) {
 #[cfg(windows)]
 fn sweep_orphans(_settings: &Settings, _layout: &Layout) {}
 
-/// A hard kill of the app (Task Manager, a panic, a power cut) can leave a
-/// child holding its port, and the next launch then cannot bind. Before each
-/// spawn, take our own port back — but only from a process whose image is the
-/// one we started, so an unrelated app on a recycled port is never killed.
-fn reclaim_port(port: u16, expected: &[&str]) {
-    let Some(pid) = listener_pid(port) else {
-        return;
-    };
-    let ours = match process_name(pid) {
-        Some(name) => {
-            let name = name.trim_end_matches(".exe");
-            expected.iter().any(|want| name == *want)
-        }
-        // Windows always answers; elsewhere there is no cheap image lookup we can
-        // rely on across glibc and macOS, and the port is ours by contract.
-        None => !cfg!(windows),
-    };
-    if !ours {
-        eprintln!(
-            "port {port} is held by pid {pid}, which is not {}; leaving it alone",
-            expected.join(" or ")
-        );
-        return;
+/// Ask Postgres to shut down and wait for it. The caller still kills what is
+/// left, so a failure here only costs a recovery on the next start.
+fn stop_cluster(pg_ctl: &Path, data: &Path) {
+    let mut command = Command::new(pg_ctl);
+    command
+        .arg("stop")
+        .arg("-D")
+        .arg(data)
+        .args(["-m", "fast", "-w", "-t", "20"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    no_console(&mut command);
+    let _ = command.status();
+}
+
+/// Whether a process's executable lives inside this install's runtime, which is
+/// the only proof that it is one of ours.
+fn runs_from(pid: u32, runtime_root: &str) -> bool {
+    if runtime_root.is_empty() {
+        return false;
     }
-    eprintln!("reclaiming port {port} from a stale {} ({pid})", expected.join("/"));
+    let Some(program) = process_path(pid) else {
+        return false;
+    };
+    let fold = |path: &Path| {
+        let text = plain(&std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()));
+        PathBuf::from(if cfg!(windows) { text.to_lowercase() } else { text })
+    };
+    fold(&program).starts_with(fold(Path::new(runtime_root)))
+}
+
+#[cfg(windows)]
+fn process_path(pid: u32) -> Option<PathBuf> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    let mut buffer = [0u16; 1024];
+    let mut length = buffer.len() as u32;
+    // SAFETY: the buffer outlives the call and `length` is its size.
+    let ok = unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let ok = QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut length);
+        CloseHandle(handle);
+        ok
+    };
+    (ok != 0).then(|| PathBuf::from(String::from_utf16_lossy(&buffer[..length as usize])))
+}
+
+#[cfg(target_os = "linux")]
+fn process_path(pid: u32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn process_path(pid: u32) -> Option<PathBuf> {
+    // On macOS `comm` is the full path of the executable.
+    let output = Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "comm="])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!text.is_empty()).then(|| PathBuf::from(text))
+}
+
+/// A hard kill of the app (Task Manager, a panic, a power cut) can leave a
+/// child holding its port. Take it back, but only from a program that runs out
+/// of this install's runtime; anything else is reported and left alone.
+fn reclaim_port(port: u16, settings: &Settings) -> io::Result<()> {
+    let Some(pid) = listener_pid(port) else {
+        return Ok(());
+    };
+    if !runs_from(pid, &settings.runtime_root) {
+        return Err(io::Error::other(format!(
+            "port {port} is being used by another program (process {pid})"
+        )));
+    }
+    eprintln!("reclaiming port {port} from a stale process ({pid})");
     kill_tree(pid);
     std::thread::sleep(Duration::from_millis(300));
+    Ok(())
 }
 
 #[cfg(windows)]

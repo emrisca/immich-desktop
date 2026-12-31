@@ -4,7 +4,7 @@
  * looks for it: `runtime/plugins/immich-plugin-core/{manifest.json,dist/plugin.wasm}`.
  *
  *   node scripts/build-core-plugin-windows.mjs
- *   node scripts/build-core-plugin-windows.mjs --checkout spike/.work/immich
+ *   node scripts/build-core-plugin-windows.mjs --checkout .win-build/immich
  *
  * Why it is not just a package: the plugin is not on npm. It has to be compiled
  * from the same Immich checkout the server was built from, so its method list

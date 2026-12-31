@@ -2,6 +2,7 @@
 //! that touches a process lives in `runtime`.
 
 mod api;
+mod backup;
 mod firewall;
 mod import;
 mod layout;
@@ -17,7 +18,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tauri::{Emitter, Manager, RunEvent, State};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Emitter, Manager, RunEvent, State, WindowEvent};
+use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_updater::UpdaterExt;
 
 use layout::Layout;
@@ -33,29 +37,41 @@ struct Shared {
     /// Cached because the phone card polls every second and every check is a
     /// `netsh` process. Refreshed at startup and whenever the rule changes.
     firewall: Mutex<bool>,
+    /// The last status built. Starting up can hold the runtime for a while
+    /// (database setup), and the window must not freeze waiting for it.
+    last_view: Mutex<Option<StatusView>>,
 }
 
 fn snapshot(shared: &Shared, message: Option<String>) -> StatusView {
     let settings = shared.settings.lock().expect("settings lock").clone();
-    let runtime = shared.runtime.lock().expect("runtime lock");
+    let cached = shared.last_view.lock().expect("view lock").clone();
+    let runtime = match (shared.runtime.try_lock(), cached) {
+        (Ok(runtime), _) => runtime,
+        (Err(_), Some(mut view)) => {
+            view.message = message;
+            return view;
+        }
+        (Err(_), None) => shared.runtime.lock().expect("runtime lock"),
+    };
     let layout = Layout::new(Path::new(&settings.library_folder));
     let mut view = runtime.view(&settings, &layout, message);
     view.firewall = *shared.firewall.lock().expect("firewall lock");
+    *shared.last_view.lock().expect("view lock") = Some(view.clone());
     view
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn runtime_status(state: State<'_, Arc<Shared>>) -> StatusView {
     snapshot(&state, None)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn runtime_start(state: State<'_, Arc<Shared>>) -> StatusView {
     state.runtime.lock().expect("runtime lock").start();
     snapshot(&state, None)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn runtime_stop(state: State<'_, Arc<Shared>>) -> StatusView {
     state.runtime.lock().expect("runtime lock").stop();
     snapshot(&state, Some("Stopped.".into()))
@@ -70,7 +86,7 @@ struct ServerSetup {
 /// Whether this fresh installation already has its admin account. Polled by the
 /// first-run screen, which is the only thing standing between a new user and the
 /// hub.
-#[tauri::command]
+#[tauri::command(async)]
 fn server_setup(state: State<'_, Arc<Shared>>) -> Result<ServerSetup, String> {
     let port = state.settings.lock().expect("settings lock").server_port;
     let response = api::request(port, "GET", "/api/server/config", None)
@@ -88,7 +104,7 @@ fn server_setup(state: State<'_, Arc<Shared>>) -> Result<ServerSetup, String> {
 /// Create the first admin. Immich only accepts this while `isInitialized` is
 /// false, so the command is safe to expose: a second call is refused by the
 /// server itself.
-#[tauri::command]
+#[tauri::command(async)]
 fn create_admin(
     name: String,
     email: String,
@@ -255,7 +271,7 @@ fn import_paths(
 /// The listening address is fixed when the server starts, so a change restarts
 /// it — a phone cannot reach a socket bound to loopback, however right the
 /// address on the hub looks.
-#[tauri::command]
+#[tauri::command(async)]
 fn set_allow_phones(enabled: bool, state: State<'_, Arc<Shared>>) -> Result<StatusView, String> {
     let changed = {
         let mut settings = state.settings.lock().expect("settings lock");
@@ -271,11 +287,7 @@ fn set_allow_phones(enabled: bool, state: State<'_, Arc<Shared>>) -> Result<Stat
     };
 
     if changed {
-        let mut runtime = state.runtime.lock().expect("runtime lock");
-        if runtime.desired {
-            runtime.stop();
-            runtime.start();
-        }
+        state.runtime.lock().expect("runtime lock").restart_server();
     }
 
     // Turning the switch on is also the moment the phone starts depending on the
@@ -299,7 +311,7 @@ fn set_allow_phones(enabled: bool, state: State<'_, Arc<Shared>>) -> Result<Stat
 /// Ask Windows for the inbound rule the phone needs. This is the only part of
 /// phone access that needs administrator rights, and it is why the switch can be
 /// on while the phone still cannot reach anything.
-#[tauri::command]
+#[tauri::command(async)]
 fn allow_firewall(state: State<'_, Arc<Shared>>) -> Result<StatusView, String> {
     let program = runtime::server_program(&state.settings.lock().expect("settings lock"));
     let allowed = firewall::install(&program);
@@ -308,7 +320,7 @@ fn allow_firewall(state: State<'_, Arc<Shared>>) -> Result<StatusView, String> {
     Ok(snapshot(
         &state,
         Some(if allowed {
-            "Windows now allows this app on the local network.".into()
+            "Windows now allows this app on private networks. If your phone cannot connect, set this network to Private in Windows.".into()
         } else {
             "Windows did not allow the app. The firewall prompt has to be accepted for phones to connect."
                 .into()
@@ -517,7 +529,7 @@ const BACK_CHIP: &str = r#"
 })();
 "#;
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_library_folder(path: String, state: State<'_, Arc<Shared>>) -> Result<StatusView, String> {
     let path = layout::plain(Path::new(&path));
     let folder = PathBuf::from(&path);
@@ -537,6 +549,8 @@ fn set_library_folder(path: String, state: State<'_, Arc<Shared>>) -> Result<Sta
         // make imports fail against the new server while hiding the field that
         // asks for a working one; a fresh library issues its own key at sign-up.
         settings.api_key.clear();
+        // A different library may not have its admin account yet.
+        settings.account_ready = false;
         settings
             .save(&state.config_dir)
             .map_err(|error| format!("Could not save settings: {error}"))?;
@@ -709,8 +723,8 @@ async fn update_install(app: tauri::AppHandle) -> Result<(), String> {
     // webview with twenty thousand events nobody can read.
     let mut last_percent = u64::MAX;
 
-    update
-        .download_and_install(
+    let installer = update
+        .download(
             move |chunk, total| {
                 received += chunk as u64;
                 if let Some(total) = total.filter(|total| *total > 0) {
@@ -725,9 +739,157 @@ async fn update_install(app: tauri::AppHandle) -> Result<(), String> {
             || {},
         )
         .await
-        .map_err(|error| format!("The update could not be installed: {error}"))?;
+        .map_err(|error| format!("The update could not be downloaded: {error}"))?;
+
+    // The installer replaces files the running services have open.
+    let shared = app.state::<Arc<Shared>>().inner().clone();
+    shared.runtime.lock().expect("runtime lock").stop();
+    if let Err(error) = update.install(installer) {
+        shared.runtime.lock().expect("runtime lock").start();
+        return Err(format!("The update could not be installed: {error}"));
+    }
+
 
     app.restart()
+}
+
+#[tauri::command(async)]
+fn list_backups(state: State<'_, Arc<Shared>>) -> backup::Backups {
+    let folder = state.settings.lock().expect("settings lock").library_folder.clone();
+    backup::list(Path::new(&folder))
+}
+
+#[tauri::command(async)]
+fn back_up_now(state: State<'_, Arc<Shared>>) -> Result<(), String> {
+    let settings = state.settings.lock().expect("settings lock").clone();
+    backup::start(settings.server_port, &settings.api_key)
+}
+
+#[tauri::command(async)]
+fn open_backup_folder(state: State<'_, Arc<Shared>>) -> Result<(), String> {
+    let folder = state.settings.lock().expect("settings lock").library_folder.clone();
+    backup::open_folder(Path::new(&folder))
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Background {
+    keep_running: bool,
+    start_at_login: bool,
+}
+
+#[tauri::command(async)]
+fn background_options(app: tauri::AppHandle, state: State<'_, Arc<Shared>>) -> Background {
+    Background {
+        keep_running: state.settings.lock().expect("settings lock").keep_running,
+        start_at_login: app.autolaunch().is_enabled().unwrap_or(false),
+    }
+}
+
+#[tauri::command(async)]
+fn set_keep_running(enabled: bool, state: State<'_, Arc<Shared>>) -> Result<(), String> {
+    let mut settings = state.settings.lock().expect("settings lock");
+    settings.keep_running = enabled;
+    settings
+        .save(&state.config_dir)
+        .map_err(|error| format!("Could not save settings: {error}"))
+}
+
+#[tauri::command(async)]
+fn set_start_at_login(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    let autostart = app.autolaunch();
+    if enabled {
+        autostart.enable()
+    } else {
+        autostart.disable()
+    }
+    .map_err(|error| format!("Could not change that: {error}"))
+}
+
+fn show_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+/// The icon that stays when the window is closed. Quit here stops the server.
+fn add_tray(app: &tauri::App) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "Open Immich Desktop", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit and stop the server", true, None::<&str>)?;
+    let mut tray = TrayIconBuilder::with_id("main")
+        .tooltip("Immich Desktop")
+        .menu(&Menu::with_items(app, &[&open, &quit])?)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "open" => show_window(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_window(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
+/// Once the server has its first account it may listen on the network.
+fn note_account(shared: &Shared) {
+    let settings = shared.settings.lock().expect("settings lock").clone();
+    if settings.account_ready || !server_up(shared) {
+        return;
+    }
+    let initialised = api::request(settings.server_port, "GET", "/api/server/config", None)
+        .ok()
+        .filter(|response| response.status == 200)
+        .and_then(|response| serde_json::from_str::<serde_json::Value>(&response.body).ok())
+        .is_some_and(|json| json["isInitialized"].as_bool() == Some(true));
+    if !initialised {
+        return;
+    }
+    {
+        let mut current = shared.settings.lock().expect("settings lock");
+        current.account_ready = true;
+        let _ = current.save(&shared.config_dir);
+    }
+    if settings.allow_phones {
+        shared.runtime.lock().expect("runtime lock").restart_server();
+    }
+}
+
+fn server_up(shared: &Shared) -> bool {
+    shared
+        .runtime
+        .lock()
+        .expect("runtime lock")
+        .services
+        .iter()
+        .any(|service| service.id == "server" && service.state == runtime::State::Running)
+}
+
+/// Immich only backs up at 2 am, which a desktop often sleeps through. Ask for
+/// one whenever the newest is more than a day old.
+fn back_up_if_stale(shared: &Shared) {
+    let settings = shared.settings.lock().expect("settings lock").clone();
+    if !settings.account_ready || settings.api_key.is_empty() || !server_up(shared) {
+        return;
+    }
+    if backup::is_stale(Path::new(&settings.library_folder)) {
+        if let Err(error) = backup::start(settings.server_port, &settings.api_key) {
+            eprintln!("automatic backup: {error}");
+        }
+    }
 }
 
 /// Whether a runtime root really contains something to run.
@@ -743,14 +905,26 @@ pub fn run() {
         // Reads `plugins.updater` from tauri.conf.json: the GitHub release
         // endpoint and the minisign public key that verifies every installer.
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--hidden"]),
+        ))
         // A second launch focuses the first window instead of starting a rival
         // supervisor over the same data directory.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
+            show_window(app);
         }))
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let keep = window
+                    .try_state::<Arc<Shared>>()
+                    .is_some_and(|shared| shared.settings.lock().expect("settings lock").keep_running);
+                if keep {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         // The window is frameless so the hub can draw its own controls, but the
         // library is Immich's own page and draws no chrome at all. On a Mac that
         // left nothing to grab: no traffic lights, no title bar, and a resize
@@ -819,6 +993,7 @@ pub fn run() {
                 watch: Mutex::new(watcher),
                 config_dir,
                 firewall: Mutex::new(firewall::allowed(&server_program)),
+                last_view: Mutex::new(None),
             });
             app.manage(shared.clone());
 
@@ -829,6 +1004,14 @@ pub fn run() {
                 apply_style_chrome(&window, &style);
             }
 
+
+            add_tray(app)?;
+            // Started at login: stay in the tray. The window is created hidden.
+            let hidden = std::env::args().any(|arg| arg == "--hidden")
+                && shared.settings.lock().expect("settings lock").keep_running;
+            if !hidden {
+                show_window(app.handle());
+            }
 
             // The point of the app is that it is already running when it opens.
             shared.runtime.lock().expect("runtime lock").start();
@@ -869,30 +1052,47 @@ pub fn run() {
                     }
                 };
 
-                for file in pending {
+                for (number, file) in pending.iter().enumerate() {
                     {
                         let mut watch = watcher.watch.lock().expect("watch lock");
-                        watch.announce(&file);
+                        watch.announce(file);
                     }
                     // No lock is held across the request: the hub polls this
                     // state, and a 120 second upload would freeze its screen.
-                    let outcome = import::upload(settings.server_port, &settings.api_key, &file);
+                    let outcome = import::upload(settings.server_port, &settings.api_key, file);
                     let mut watch = watcher.watch.lock().expect("watch lock");
-                    watch.record(&file, outcome);
-                    watch.flush(&watcher.config_dir);
+                    watch.record(file, outcome);
+                    if number % 50 == 49 {
+                        watch.flush(&watcher.config_dir);
+                    }
                 }
+                watcher.watch.lock().expect("watch lock").flush(&watcher.config_dir);
             });
 
             let monitor = shared.clone();
-            std::thread::spawn(move || loop {
-                {
+            std::thread::spawn(move || {
+                let mut ticks: u32 = 0;
+                loop {
                     let settings = monitor.settings.lock().expect("settings lock").clone();
                     let layout = Layout::new(Path::new(&settings.library_folder));
                     if let Ok(mut runtime) = monitor.runtime.lock() {
                         runtime.tick(&settings, &layout);
                     }
+                    // Every couple of seconds.
+                    if ticks % 5 == 0 {
+                        note_account(&monitor);
+                    }
+                    // A minute after start, then hourly.
+                    if ticks % 9000 == 150 {
+                        back_up_if_stale(&monitor);
+                    }
+                    // Every ten minutes.
+                    if ticks % 1500 == 0 {
+                        logs::rotate(&layout.logs, logs::MAX_LOG_BYTES);
+                    }
+                    ticks = ticks.wrapping_add(1);
+                    std::thread::sleep(Duration::from_millis(400));
                 }
-                std::thread::sleep(Duration::from_millis(400));
             });
 
             Ok(())
@@ -917,11 +1117,22 @@ pub fn run() {
             allow_firewall,
             phone_qr,
             update_check,
-            update_install
+            update_install,
+            list_backups,
+            back_up_now,
+            open_backup_folder,
+            background_options,
+            set_keep_running,
+            set_start_at_login
         ])
         .build(tauri::generate_context!())
         .expect("error while building Immich Desktop")
         .run(|app_handle, event| {
+            // Clicking the Dock icon brings a hidden window back.
+            #[cfg(target_os = "macos")]
+            if matches!(event, RunEvent::Reopen { .. }) {
+                show_window(app_handle);
+            }
             if matches!(event, RunEvent::Exit) {
                 if let Some(shared) = app_handle.try_state::<Arc<Shared>>() {
                     if let Ok(mut runtime) = shared.runtime.lock() {

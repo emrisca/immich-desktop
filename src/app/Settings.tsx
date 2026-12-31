@@ -2,17 +2,70 @@ import { useCallback, useEffect, useState } from "react";
 import type { KeyboardEvent } from "react";
 import {
   checkForUpdate,
+  fetchBackground,
   inTauri,
   installUpdate,
+  setKeepRunning,
+  setStartAtLogin,
+  type Background,
   type UpdateCheck,
 } from "@/app/runtime";
 import { UI_STYLES, type StyleId } from "@/app/style";
 import { Button } from "@/ui/Button";
 import { Pill } from "@/ui/Pill";
+import { Switch } from "@/ui/Switch";
 
 function messageOf(cause: unknown): string {
   // A rejected command arrives as a string; a broken import arrives as an Error.
   return cause instanceof Error ? cause.message : String(cause);
+}
+
+function WhenClosed() {
+  const [options, setOptions] = useState<Background | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (inTauri) {
+      fetchBackground().then(setOptions, (cause) => setError(messageOf(cause)));
+    }
+  }, []);
+
+  const change = async (action: () => Promise<void>) => {
+    setError(null);
+    try {
+      await action();
+    } catch (cause) {
+      setError(messageOf(cause));
+    }
+    // Show what actually holds, whether or not the change worked.
+    setOptions(await fetchBackground());
+  };
+
+  return (
+    <section className="panel settings">
+      <p className="eyebrow">BACKGROUND</p>
+      <h2 className="display display--sm">Stay running</h2>
+      <p className="lede">
+        Your phone can only back up while the server is running. Quit from the tray or menu bar
+        icon to stop it.
+      </p>
+      <div className="phone__actions">
+        <Switch
+          checked={options?.keepRunning ?? true}
+          onChange={(value) => void change(() => setKeepRunning(value))}
+          label="Keep running when the window is closed"
+        />
+      </div>
+      <div className="phone__actions">
+        <Switch
+          checked={options?.startAtLogin ?? false}
+          onChange={(value) => void change(() => setStartAtLogin(value))}
+          label="Start when I sign in"
+        />
+      </div>
+      {error ? <p className="hint hint--flag">{error}</p> : null}
+    </section>
+  );
 }
 
 /**
@@ -275,6 +328,8 @@ export function Settings({ style, onSelect, error }: Props) {
 
         {error ? <p className="hint hint--flag">{error}</p> : null}
       </section>
+
+      <WhenClosed />
 
       <Updates />
     </div>

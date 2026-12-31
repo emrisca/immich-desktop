@@ -25,9 +25,9 @@ use crate::import;
 /// next pass is what stops a half-written photo from being uploaded.
 const SETTLE: Duration = Duration::from_secs(3);
 
-/// Beyond this the memory of what was sent is dropped and the folder is scanned
-/// afresh; re-sending a duplicate is cheaper than an unbounded map.
-const MAX_REMEMBERED: usize = 50_000;
+/// Past this, files that no longer exist are dropped from the memory of what was
+/// sent. Ones still on disk are always remembered, however many there are.
+const PRUNE_ABOVE: usize = 50_000;
 
 /// How many times a file that the server refused is tried again before it is
 /// left alone. A server that is down for a moment recovers inside this window;
@@ -200,10 +200,6 @@ impl Watch {
             self.seen.insert(id, stamp);
             self.dirty = true;
         }
-        if self.seen.len() > MAX_REMEMBERED {
-            self.seen.clear();
-            self.dirty = true;
-        }
     }
 
     /// Write the memory of sent files, at most once per change. A failed write is
@@ -211,6 +207,9 @@ impl Watch {
     pub fn flush(&mut self, config_dir: &Path) {
         if !self.dirty {
             return;
+        }
+        if self.seen.len() > PRUNE_ABOVE {
+            self.seen.retain(|path, _| Path::new(path).exists());
         }
         let seen = Seen {
             files: self.seen.clone(),
