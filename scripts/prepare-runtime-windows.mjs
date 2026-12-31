@@ -57,7 +57,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { fixServerDeps } from "./fix-server-deps.mjs";
-import { verifyDownload, verifyModels } from "./verify-download.mjs";
+import { fetchModels, verifyDownload } from "./verify-download.mjs";
 import { IMMICH_REF, PATCH_FILE } from "./immich-ref.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -809,7 +809,7 @@ async function fetchMachineLearning() {
     note("would copy ml/ and npm install --omit=dev (sharp + onnxruntime for win32)");
   } else {
     fresh(target);
-    for (const file of ["index.mjs", "package.json", "smoke.mjs", "fetch-models.mjs"]) {
+    for (const file of ["index.mjs", "package.json", "smoke.mjs"]) {
       copyFileSyncSafe(path.join(root, "ml", file), path.join(target, file));
     }
     sh("npm", ["install", "--omit=dev", "--no-audit", "--no-fund"], target, runtimeNodeEnv());
@@ -824,13 +824,7 @@ async function fetchMachineLearning() {
     return;
   }
   const models = path.join(root, "ml", "models");
-  if (!existsSync(path.join(models, "Xenova"))) {
-    // `fetch-models.mjs` imports `@huggingface/transformers`, and the only copy
-    // is the one just installed to runtime/ml, so it runs from there and writes
-    // into ml/models through CLIP_MODEL_DIR for the next build to reuse.
-    sh(process.execPath, ["fetch-models.mjs"], target, { ...runtimeNodeEnv(), CLIP_MODEL_DIR: models });
-  }
-  await verifyModels(models);
+  await fetchModels(models);
   cpRecursive(models, path.join(target, "models"));
   note(`${relRuntime()}/ml/models`);
 }

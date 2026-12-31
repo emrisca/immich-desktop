@@ -7,8 +7,10 @@
  * download but not a compromised host.
  */
 import { createHash } from "node:crypto";
-import { createReadStream, rmSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 
 const PINS = {
   "postgresql-17.7-1-windows-x64-binaries.zip":
@@ -62,9 +64,31 @@ export async function verifyDownload(url, file) {
   }
 }
 
-/** The shipped model, checked file by file after it is fetched. */
-export async function verifyModels(dir) {
+/**
+ * Fetch the shipped CLIP model into `dir` and check every file. Plain downloads:
+ * loading the model to fetch it failed on the Windows build machine.
+ */
+export async function fetchModels(dir) {
   for (const [file, want] of Object.entries(MODEL_PINS)) {
-    if ((await sha256(path.join(dir, file))) !== want) throw new Error(`checksum mismatch for ${file}`);
+    const target = path.join(dir, file);
+    if (existsSync(target) && (await sha256(target)) === want) continue;
+    const [owner, model, ...rest] = file.split("/");
+    const url = `https://huggingface.co/${owner}/${model}/resolve/main/${rest.join("/")}`;
+    const partial = `${target}.part`;
+    mkdirSync(path.dirname(target), { recursive: true });
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`download failed (${response.status}) for ${url}`);
+        await pipeline(Readable.fromWeb(response.body), createWriteStream(partial));
+        if ((await sha256(partial)) !== want) throw new Error(`checksum mismatch for ${file}`);
+        break;
+      } catch (error) {
+        rmSync(partial, { force: true });
+        if (attempt === 4) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 2000 * attempt));
+      }
+    }
+    renameSync(partial, target);
   }
 }
